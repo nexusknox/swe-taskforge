@@ -133,6 +133,19 @@ def test_parse_junit_from_real_pytest(tmp_path):
     assert len(parsed.collection_errors) == 1 and "does_not_exist" in parsed.collection_errors[0]
 
 
+def test_windows_style_file_paths_are_normalised():
+    """Regression: on Windows, pytest's JUnit `file` attribute uses backslashes,
+    so no result matched its test node id (found running the suite on Windows)."""
+    xml = junit(
+        '<testcase classname="tests.public.test_a.TestK" name="test_m" file="tests\\public\\test_a.py"/>',
+        '<testcase classname="" name="tests.hidden.test_b" file="tests\\hidden\\test_b.py">'
+        '<error message="collection failure">ImportError: x</error></testcase>',
+    )
+    parsed = parse_junit(xml)
+    assert list(parsed.cases) == ["tests/public/test_a.py::TestK::test_m"]
+    assert parsed.collection_errors[0].startswith("tests/hidden/test_b.py:")
+
+
 def test_dtd_rejected():
     with pytest.raises(JUnitError):
         parse_junit('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><testsuites/>')

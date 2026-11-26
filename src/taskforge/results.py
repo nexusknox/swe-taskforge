@@ -80,7 +80,8 @@ def parse_junit(xml_text: str) -> ParsedRun:
     for tc in root.iter("testcase"):
         classname = tc.get("classname", "")
         name = tc.get("name", "")
-        file = tc.get("file", "")
+        # pytest writes OS-native separators (backslashes on Windows); node ids use "/".
+        file = tc.get("file", "").replace("\\", "/")
         children = {child.tag: child for child in tc}
         if classname == "" and "error" in children:
             err = children["error"]
