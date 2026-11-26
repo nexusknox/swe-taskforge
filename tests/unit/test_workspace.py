@@ -108,8 +108,9 @@ def test_workspace_layout(scaffolded):
         assert ws.test_paths == ["tests/public", "tests/hidden", ".taskforge"]
         canary_file = root / ws.canary.nodeid.split("::")[0]
         assert ws.canary.token in canary_file.read_text()
-        mode = stat.S_IMODE(os.stat(root).st_mode)
-        assert mode == 0o755  # readable by the sandbox user
+        if os.name == "posix":  # Windows has no POSIX permission bits (always reports 0o777)
+            mode = stat.S_IMODE(os.stat(root).st_mode)
+            assert mode == 0o755  # readable by the sandbox user
     assert not root.exists()  # cleaned up
 
 
