@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 
 from ..harness import HARNESS_CONFIG, HARNESS_SCRIPT
 from .base import (
@@ -28,6 +29,17 @@ from .base import (
     harness_args,
     parse_harness_output,
 )
+
+WINDOWS_REQUIRED_ENV = ("SYSTEMROOT", "WINDIR")
+
+
+def host_env(environ: Mapping[str, str] | None = None, os_name: str | None = None) -> dict[str, str]:
+    """Environment for the harness process: PATH only, plus what Windows needs to run Python."""
+    environ = os.environ if environ is None else environ
+    env = {"PATH": environ.get("PATH", "/usr/bin:/bin")}
+    if (os.name if os_name is None else os_name) == "nt":
+        env.update({k: environ[k] for k in WINDOWS_REQUIRED_ENV if k in environ})
+    return env
 
 
 class LocalRunner:
@@ -60,7 +72,7 @@ class LocalRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
-                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                env=host_env(),
             )
             reader = BoundedReader(proc.stdout)  # type: ignore[arg-type]
             try:

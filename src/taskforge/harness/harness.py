@@ -45,6 +45,34 @@ def _read_capped(path, limit, tail=False):
         return fh.read(limit).decode("utf-8", "replace"), size > limit
 
 
+# Windows cannot start networking/crypto without these (importing asyncio fails
+# with WinError 10106), so they are passed through on Windows only.
+WINDOWS_REQUIRED_ENV = ("SYSTEMROOT", "WINDIR")
+
+
+def child_env(workdir, scratch, python_path, environ=None, os_name=None):
+    """Minimal, deterministic environment for the pytest child process."""
+    environ = os.environ if environ is None else environ
+    os_name = os.name if os_name is None else os_name
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": scratch,
+        "TMPDIR": scratch,
+        "TEMP": scratch,
+        "TMP": scratch,
+        "LANG": "C.UTF-8",
+        "TZ": "UTC",
+        "PYTHONHASHSEED": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONUNBUFFERED": "1",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "PYTHONPATH": os.pathsep.join(os.path.join(workdir, p) for p in python_path),
+    }
+    if os_name == "nt":
+        env.update({k: environ[k] for k in WINDOWS_REQUIRED_ENV if k in environ})
+    return env
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--workdir", required=True)
@@ -60,18 +88,7 @@ def main(argv=None):
     junit_path = os.path.join(args.scratch, "junit.xml")
     log_path = os.path.join(args.scratch, "pytest-output.log")
 
-    env = {
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": args.scratch,
-        "TMPDIR": args.scratch,
-        "LANG": "C.UTF-8",
-        "TZ": "UTC",
-        "PYTHONHASHSEED": "0",
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONUNBUFFERED": "1",
-        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-        "PYTHONPATH": os.pathsep.join(os.path.join(args.workdir, p) for p in args.python_path),
-    }
+    env = child_env(args.workdir, args.scratch, args.python_path)
     cmd = [
         sys.executable,
         "-m",
