@@ -1,0 +1,53 @@
+# Scaffolded by `taskforge new`. This template is a complete, verifiable
+# example (a pagination off-by-one). Replace the code, tests and text with your
+# own challenge, then run:  taskforge validate . && taskforge verify .
+# Never leave hints such as '# BUG' comments in starter code: candidates see it.
+schema_version: 1
+id: __ID__
+title: "__TITLE__"
+version: 0.1.0
+difficulty: beginner
+categories: [business-logic, debugging]
+estimated_minutes: 20
+summary: Fix the pagination helper so every page returns the right items.
+description: |
+  `__PACKAGE__.pagination.paginate(items, page, per_page)` returns one page of a
+  list. Users report that page 2 onwards shows items from the previous page,
+  and that the final, partially-filled page is sometimes empty.
+requirements:
+  - id: R1
+    text: Page numbers are 1-based; page 1 returns the first `per_page` items.
+  - id: R2
+    text: Page N returns items (N-1)*per_page up to N*per_page, including a partial last page.
+  - id: R3
+    text: page < 1 or per_page < 1 raises ValueError.
+constraints:
+  - Do not add third-party dependencies.
+editable_paths:
+  - "src/__PACKAGE__/**"
+acceptance_criteria:
+  - id: AC1
+    title: First page and argument validation are correct
+    description: Page 1 returns the first per_page items; invalid arguments raise ValueError.
+    requirements: [R1, R3]
+    tests:
+      - public/test_pagination.py::test_first_page
+      - public/test_pagination.py::test_rejects_invalid_arguments
+  - id: AC2
+    title: Later pages, including a partial last page, are correct
+    description: Every page after the first returns exactly the items that belong to it.
+    requirements: [R2]
+    tests:
+      - public/test_pagination.py::test_second_page
+      - hidden/test_pagination_hidden.py::test_partial_last_page
+      - hidden/test_pagination_hidden.py::test_page_past_end_is_empty
+environment:
+  python_path: [src]
+  timeout_seconds: 30
+  memory_mb: 256
+verification:
+  reference_runs: 2
+  starter_runs: 2
+  expected_starter_failures:
+    - criterion: AC2
+      message_pattern: "page 2"

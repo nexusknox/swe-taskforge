@@ -1,0 +1,128 @@
+schema_version: 1
+id: api-client-retries
+title: "PayClient: make a payments API integration safe to retry"
+version: 1.0.0
+difficulty: advanced
+categories: [api-integration, reliability, debugging]
+estimated_minutes: 90
+summary: >-
+  A payments API client double-charges customers after timeouts, hammers the
+  API on declined cards, ignores rate-limit hints, and drops results.
+description: |
+  `payclient` wraps a third-party Payments API (Stripe-like). All HTTP goes
+  through the `Transport` interface in `payclient/transport.py`, so the client
+  can be tested against an in-memory fake (`tests/support/payfake.py`).
+
+  Production incidents attributed to this client:
+
+  1. **Duplicate charges.** During a network blip a customer was charged twice.
+     The API supports idempotency: POSTs carrying the same `Idempotency-Key`
+     are executed at most once, and a repeat returns the original result.
+  2. **Retry storms.** Declined cards (HTTP 402) and validation errors are
+     retried until attempts run out, then surface as `RetriesExhausted`
+     instead of the API's error.
+  3. **Rate limiting.** The API sends `Retry-After: <seconds>` on 429/503
+     responses; the client ignores it and is throttled for longer.
+  4. **Missing data.** Finance reports that charge exports are incomplete.
+
+  Fix `payclient/client.py` (and `models.py` if you need to) so the client
+  satisfies every requirement below. The transport, the error classes and the
+  public method signatures are a published contract and must not change.
+requirements:
+  - id: R1
+    text: create_charge POSTs amount (minor units), lower-case currency and customer to /v1/charges with a Bearer API key on every request and returns a Charge; get_charge GETs /v1/charges/{id}.
+  - id: R2
+    text: Invalid input (non-positive or non-integer amounts, booleans, malformed currency codes, empty customer) raises ValueError before any request is sent.
+  - id: R3
+    text: Every attempt of one logical create_charge call carries the same Idempotency-Key — the caller's key if given, otherwise one generated once per call by key_factory — so a lost response never creates a second charge.
+  - id: R4
+    text: Only transient failures are retried (transport errors, 429, 500, 502, 503, 504). Any other error status raises ApiError immediately with the API's status and code. After max_attempts transient failures, RetriesExhausted is raised carrying the attempt count and last error.
+  - id: R5
+    text: Before a retry, wait the integer number of seconds in a Retry-After header (header name case-insensitive) capped at max_retry_after; if absent or unparseable use exponential backoff backoff_base * 2^(attempt-1) capped at max_backoff. Never sleep after the final attempt. Use the injected sleep function.
+  - id: R6
+    text: list_charges yields every charge for the customer exactly once, in API order, following next_cursor while has_more is true, including a partial or exactly-full final page and single-page results.
+constraints:
+  - Do not modify transport.py or errors.py, or change public signatures.
+  - Do not call time.sleep or generate randomness directly; use the injected sleep and key_factory.
+  - No third-party dependencies.
+editable_paths:
+  - "src/payclient/client.py"
+  - "src/payclient/models.py"
+acceptance_criteria:
+  - id: AC1
+    title: Charges are created and fetched correctly
+    description: Request shape, authentication header and response parsing match the API contract.
+    requirements: [R1]
+    tests:
+      - public/test_client.py::test_create_charge_sends_request_and_parses_response
+      - public/test_client.py::test_get_charge
+      - hidden/test_client_hidden.py::test_bearer_key_sent_on_every_request
+      - hidden/test_client_hidden.py::test_currency_normalised_and_unknown_fields_ignored
+  - id: AC2
+    title: Inputs are validated before any request
+    description: Invalid amounts, currencies and customers raise ValueError and nothing is sent.
+    requirements: [R2]
+    tests:
+      - public/test_client.py::test_invalid_input_rejected_before_any_request
+      - hidden/test_client_hidden.py::test_currency_case_insensitive_input
+  - id: AC3
+    title: Retried charges are idempotent
+    description: One Idempotency-Key per logical charge, reused across retries; a lost response never double-charges.
+    requirements: [R3]
+    tests:
+      - public/test_client.py::test_retry_reuses_the_same_idempotency_key
+      - hidden/test_client_hidden.py::test_lost_response_creates_exactly_one_charge
+      - hidden/test_client_hidden.py::test_caller_supplied_key_is_used_verbatim
+      - hidden/test_client_hidden.py::test_separate_charges_use_distinct_keys
+  - id: AC4
+    title: Only transient failures are retried
+    description: Client errors surface immediately as ApiError; transient errors are retried up to max_attempts.
+    requirements: [R4]
+    tests:
+      - public/test_client.py::test_card_declined_is_not_retried
+      - public/test_client.py::test_transient_failures_are_retried
+      - hidden/test_client_hidden.py::test_client_errors_raise_immediately
+      - hidden/test_client_hidden.py::test_missing_charge_is_a_404_api_error
+      - hidden/test_client_hidden.py::test_exhaustion_raises_retries_exhausted
+      - hidden/test_client_hidden.py::test_connection_failures_exhausted
+      - hidden/test_client_hidden.py::test_safe_reads_are_retried
+  - id: AC5
+    title: Backoff honours Retry-After
+    description: Server-provided delays are respected (and capped); otherwise capped exponential backoff applies.
+    requirements: [R5]
+    tests:
+      - public/test_client.py::test_retry_after_header_is_honoured
+      - hidden/test_client_hidden.py::test_retry_after_is_capped
+      - hidden/test_client_hidden.py::test_retry_after_header_name_is_case_insensitive
+      - hidden/test_client_hidden.py::test_unparseable_retry_after_falls_back_to_backoff
+      - hidden/test_client_hidden.py::test_exponential_backoff_without_retry_after
+      - hidden/test_client_hidden.py::test_backoff_is_capped_and_no_sleep_after_last_attempt
+  - id: AC6
+    title: Pagination returns every charge exactly once
+    description: Cursor pagination yields complete, ordered, duplicate-free results for every page shape.
+    requirements: [R6]
+    tests:
+      - public/test_client.py::test_lists_every_charge_across_pages
+      - hidden/test_client_hidden.py::test_single_page_listing
+      - hidden/test_client_hidden.py::test_empty_listing
+      - hidden/test_client_hidden.py::test_exactly_full_last_page
+      - hidden/test_client_hidden.py::test_page_fetch_retried_without_duplicates
+      - hidden/test_client_hidden.py::test_only_requested_customer_is_listed
+environment:
+  python_path: [src]
+  timeout_seconds: 60
+  memory_mb: 256
+layout:
+  support: support
+verification:
+  reference_runs: 3
+  starter_runs: 2
+  expected_starter_failures:
+    - criterion: AC3
+      message_pattern: "same Idempotency-Key"
+    - criterion: AC4
+      message_pattern: "402 card_declined must not be retried"
+    - criterion: AC5
+      message_pattern: "Retry-After value"
+    - criterion: AC6
+      message_pattern: "every charge in order"

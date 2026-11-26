@@ -1,0 +1,129 @@
+schema_version: 1
+id: order-pricing-rules
+title: "Checkout pricing: fix money math, discount rules and order validation"
+version: 1.0.0
+difficulty: intermediate
+categories: [business-logic, data-validation, debugging]
+estimated_minutes: 60
+summary: >-
+  The checkout pricing engine is off by a cent, taxes discounts, ignores
+  coupon caps, and accepts nonsensical quantities.
+description: |
+  `pricing.price(payload)` validates a storefront order payload and returns a
+  `Quote` (subtotal, discount, taxable amount, tax, total). Finance and support
+  have reported:
+
+  * quotes that are one cent lower than the accounting system's;
+  * customers being charged tax on the full price even when they used a coupon;
+  * a "50% off, up to $30" campaign that gave away far more than $30 per order;
+  * orders with a quantity of 0, a negative quantity, or `true` reaching the
+    warehouse.
+
+  Fix the engine and validation so every requirement below holds. Keep the
+  public API (`price`, `quote`, `validate_order`, the dataclasses and
+  `OrderValidationError.paths`) unchanged.
+requirements:
+  - id: R1
+    text: price() returns a Quote in the order's currency whose subtotal, discount, taxable, tax and total are Decimals quantised to cents.
+  - id: R2
+    text: All money arithmetic is exact (Decimal, never float). Amounts are rounded to cents with ROUND_HALF_UP, and the quote's components add up exactly (subtotal - discount = taxable; taxable + tax = total).
+  - id: R3
+    text: Discounts are applied before tax; tax = round_half_up(taxable * tax_rate).
+  - id: R4
+    text: A percent discount is capped at the coupon's max_discount when set; no discount ever exceeds the subtotal of the items it applies to.
+  - id: R5
+    text: A coupon applies only to items in its categories (all items if none are listed) and only when the whole order's pre-discount subtotal is at least min_subtotal.
+  - id: R6
+    text: Each quantity must be an integer from 1 to 999; booleans, floats, strings and None are rejected.
+  - id: R7
+    text: Prices are non-negative decimal strings with at most 2 places; tax_rate is a decimal string from 0 to 0.25 with at most 4 places; currency is a 3-letter upper-case code; items is non-empty; coupons are well-formed. Validation reports every error at once with its field path.
+constraints:
+  - Standard library only.
+  - Do not change the public API or the error path format (e.g. "items[2].quantity").
+editable_paths:
+  - "src/pricing/engine.py"
+  - "src/pricing/validation.py"
+  - "src/pricing/models.py"
+acceptance_criteria:
+  - id: AC1
+    title: Valid orders produce a well-formed quote
+    description: Quotes carry the right currency and two-place Decimal amounts for straightforward orders.
+    requirements: [R1]
+    tests:
+      - public/test_pricing.py::test_basic_quote
+      - public/test_pricing.py::test_amounts_are_two_place_decimals
+      - hidden/test_pricing_hidden.py::test_multi_line_order
+      - hidden/test_pricing_hidden.py::test_free_items_allowed
+  - id: AC2
+    title: Money arithmetic is exact and rounds half-up
+    description: No float error, ROUND_HALF_UP at every rounding point, and components that add up to the cent.
+    requirements: [R2]
+    tests:
+      - public/test_pricing.py::test_tax_rounds_half_up
+      - hidden/test_pricing_hidden.py::test_small_tax_tie_rounds_up
+      - hidden/test_pricing_hidden.py::test_percent_discount_tie_rounds_up
+      - hidden/test_pricing_hidden.py::test_components_add_up_exactly
+      - hidden/test_pricing_hidden.py::test_large_order_is_exact
+  - id: AC3
+    title: Discounts are applied before tax
+    description: Tax is computed on the discounted (taxable) amount.
+    requirements: [R3]
+    tests:
+      - public/test_pricing.py::test_tax_applies_after_discount
+      - hidden/test_pricing_hidden.py::test_percent_coupon_with_tax
+      - hidden/test_pricing_hidden.py::test_tax_is_computed_on_taxable_amount
+  - id: AC4
+    title: Discount limits are enforced
+    description: Percent discounts respect max_discount; no discount exceeds its eligible subtotal.
+    requirements: [R4]
+    tests:
+      - public/test_pricing.py::test_percent_discount_respects_max_discount
+      - hidden/test_pricing_hidden.py::test_fixed_discount_never_exceeds_eligible_subtotal
+      - hidden/test_pricing_hidden.py::test_cap_not_reached_gives_full_percentage
+      - hidden/test_pricing_hidden.py::test_full_percentage_coupon_with_cap
+  - id: AC5
+    title: Coupon eligibility rules hold
+    description: Category restrictions and the minimum-subtotal threshold are applied correctly.
+    requirements: [R5]
+    tests:
+      - public/test_pricing.py::test_category_restricted_coupon
+      - public/test_pricing.py::test_minimum_subtotal_not_met
+      - hidden/test_pricing_hidden.py::test_minimum_subtotal_exactly_met_applies
+      - hidden/test_pricing_hidden.py::test_minimum_uses_whole_order_subtotal
+      - hidden/test_pricing_hidden.py::test_coupon_without_eligible_items_gives_nothing
+  - id: AC6
+    title: Quantities are validated strictly
+    description: Only integers from 1 to 999 are accepted; booleans and other types are rejected.
+    requirements: [R6]
+    tests:
+      - public/test_pricing.py::test_quantity_must_be_integer_from_1_to_999
+      - hidden/test_pricing_hidden.py::test_non_integer_quantities_rejected
+      - hidden/test_pricing_hidden.py::test_quantity_boundaries_accepted
+      - hidden/test_pricing_hidden.py::test_bad_quantity_reported_alongside_other_errors
+  - id: AC7
+    title: All other input is validated, with every error reported
+    description: Prices, tax rate, currency, items and coupons are validated and all errors returned together.
+    requirements: [R7]
+    tests:
+      - public/test_pricing.py::test_all_errors_reported_with_paths
+      - hidden/test_pricing_hidden.py::test_empty_items_rejected
+      - hidden/test_pricing_hidden.py::test_bad_prices_rejected
+      - hidden/test_pricing_hidden.py::test_tax_rate_bounds
+      - hidden/test_pricing_hidden.py::test_invalid_coupons_rejected
+      - hidden/test_pricing_hidden.py::test_non_object_payload_rejected
+environment:
+  python_path: [src]
+  timeout_seconds: 60
+  memory_mb: 256
+verification:
+  reference_runs: 3
+  starter_runs: 2
+  expected_starter_failures:
+    - criterion: AC2
+      message_pattern: "must round half-up"
+    - criterion: AC3
+      message_pattern: "after the discount"
+    - criterion: AC4
+      message_pattern: "capped at max_discount"
+    - criterion: AC6
+      message_pattern: "quantity (0|-1|True) must be rejected"

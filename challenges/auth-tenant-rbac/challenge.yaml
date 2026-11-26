@@ -1,0 +1,127 @@
+schema_version: 1
+id: auth-tenant-rbac
+title: "DocVault: fix broken token authentication and tenant authorization"
+version: 1.0.0
+difficulty: intermediate
+categories: [security, authentication, authorization]
+estimated_minutes: 75
+summary: >-
+  A multi-tenant document service accepts forged and expired tokens, lets
+  viewers write, and lets admins cross tenant boundaries. Find and fix it.
+description: |
+  DocVault is the service layer of a multi-tenant document store. Every call
+  carries a signed bearer token (HMAC-SHA256, see `docvault/tokens.py`); the
+  service verifies it, builds a `Principal` and applies the authorization
+  policy in `docvault/policy.py`.
+
+  A security review and two customer escalations report that:
+
+  * a token whose signature had been cut short was accepted by the API;
+  * a token kept working at its expiry time, and tokens minted by an old
+    internal tool without an `exp` claim never expire;
+  * a user with the `viewer` role edited a shared document, while a tenant
+    administrator was told they could not create documents;
+  * a Globex administrator could read an Acme document by guessing its id.
+
+  Fix the defects in the service so that it meets every requirement below.
+  Keep the public API (function and method signatures, exception types)
+  unchanged.
+requirements:
+  - id: R1
+    text: Well-formed tokens with a valid signature authenticate; any malformed token raises AuthenticationError (never another exception type).
+  - id: R2
+    text: The signature is verified in full using a constant-time comparison; tokens with modified payloads or truncated, empty, foreign or non-ASCII signatures are rejected.
+  - id: R3
+    text: Every token must carry an integer `exp`; a token is valid only while now < exp, using the service's injected clock.
+  - id: R4
+    text: "Roles are ordered by privilege: viewer < editor < admin. Creating documents and editing documents you do not own require at least editor. Unknown roles are rejected at authentication."
+  - id: R5
+    text: Tenants are fully isolated, including for admins. Documents the caller may not read are reported as NotFound, never PermissionDenied, so their existence is not revealed.
+  - id: R6
+    text: Owners have full control of their documents; private documents are visible only to the owner, users they are shared with, and tenant admins; only owners and tenant admins may share or delete.
+constraints:
+  - Do not add third-party dependencies; the standard library is sufficient.
+  - Do not change function signatures, exception classes or the token format.
+  - Use the injected clock; never read the system time.
+editable_paths:
+  - "src/docvault/**"
+acceptance_criteria:
+  - id: AC1
+    title: Valid tokens authenticate and malformed tokens are rejected
+    description: Round-trips work and every malformed input raises AuthenticationError.
+    requirements: [R1]
+    tests:
+      - public/test_tokens.py::test_valid_token_authenticates
+      - public/test_tokens.py::test_issue_token_round_trip
+      - public/test_tokens.py::test_malformed_tokens_rejected
+      - hidden/test_tokens_hidden.py::test_correctly_signed_garbage_rejected
+  - id: AC2
+    title: Signatures are verified strictly
+    description: Forged, truncated, empty and non-ASCII signatures are all rejected.
+    requirements: [R2]
+    tests:
+      - public/test_tokens.py::test_rejects_tampered_payload
+      - public/test_tokens.py::test_rejects_truncated_signature
+      - hidden/test_tokens_hidden.py::test_rejects_empty_signature
+      - hidden/test_tokens_hidden.py::test_rejects_signature_from_another_secret
+      - hidden/test_tokens_hidden.py::test_non_ascii_tokens_rejected_cleanly
+  - id: AC3
+    title: Token expiry is mandatory and enforced exactly
+    description: Tokens without a valid integer exp are rejected; tokens are rejected from the instant now == exp.
+    requirements: [R3]
+    tests:
+      - public/test_tokens.py::test_expired_token_rejected
+      - public/test_tokens.py::test_token_rejected_at_exact_expiry
+      - hidden/test_tokens_hidden.py::test_token_without_expiry_rejected
+      - hidden/test_tokens_hidden.py::test_non_integer_expiry_rejected
+      - hidden/test_tokens_hidden.py::test_token_valid_until_one_second_before_expiry
+      - hidden/test_tokens_hidden.py::test_expiry_uses_injected_clock
+  - id: AC4
+    title: Roles are enforced by privilege level
+    description: Viewers cannot write, admins can, and unknown roles never authenticate.
+    requirements: [R4]
+    tests:
+      - public/test_access.py::test_viewer_cannot_update_tenant_document
+      - public/test_access.py::test_viewer_cannot_create
+      - hidden/test_access_hidden.py::test_admin_can_create_and_update_tenant_documents
+      - hidden/test_access_hidden.py::test_unknown_roles_rejected_at_authentication
+      - hidden/test_access_hidden.py::test_editor_with_share_can_update
+      - hidden/test_access_hidden.py::test_shared_viewer_cannot_update
+  - id: AC5
+    title: Tenants are isolated, including for administrators
+    description: No cross-tenant read, list or delete, and cross-tenant access looks like NotFound.
+    requirements: [R5]
+    tests:
+      - public/test_access.py::test_admin_of_another_tenant_cannot_read
+      - public/test_access.py::test_member_of_another_tenant_cannot_read
+      - hidden/test_access_hidden.py::test_admin_listing_excludes_other_tenants
+      - hidden/test_access_hidden.py::test_cross_tenant_delete_is_not_found_and_harmless
+      - hidden/test_access_hidden.py::test_same_user_id_in_another_tenant_is_not_the_owner
+  - id: AC6
+    title: Ownership and sharing rules hold
+    description: Owners control their documents; sharing grants read access; only owners and admins share or delete.
+    requirements: [R6]
+    tests:
+      - public/test_access.py::test_owner_has_full_control
+      - public/test_access.py::test_private_document_hidden_from_tenant_members
+      - hidden/test_access_hidden.py::test_shared_viewer_can_read_but_not_delete
+      - hidden/test_access_hidden.py::test_only_owner_or_admin_can_share
+      - hidden/test_access_hidden.py::test_tenant_admin_can_delete_member_document
+environment:
+  python_path: [src]
+  timeout_seconds: 60
+  memory_mb: 256
+layout:
+  support: support
+verification:
+  reference_runs: 3
+  starter_runs: 2
+  expected_starter_failures:
+    - criterion: AC2
+      message_pattern: "truncated signature must be rejected"
+    - criterion: AC3
+      message_pattern: "exact expiry"
+    - criterion: AC4
+      message_pattern: "viewer must not"
+    - criterion: AC5
+      message_pattern: "another tenant must get NotFound"

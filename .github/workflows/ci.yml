@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  static-and-unit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check src tests
+      - run: mypy
+      - run: taskforge validate challenges/*
+      - name: Tests not requiring Docker
+        run: pytest -m "not docker"
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: static-and-unit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: Build sandbox runtime image
+        run: scripts/build_runtime_image.sh
+      - run: taskforge doctor
+      - name: Docker tests (integration + hostile submissions)
+        env:
+          TASKFORGE_REQUIRE_DOCKER: "1"
+        run: pytest -m docker -rxX
+      - name: Verify shipped challenges
+        run: |
+          mkdir -p reports
+          for c in challenges/*/; do
+            taskforge verify "$c" --json "reports/$(basename "$c").json" --markdown "reports/$(basename "$c").md"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verification-reports
+          path: reports/
