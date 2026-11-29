@@ -1,5 +1,7 @@
 # SWE TaskForge
 
+[![CI](https://github.com/nexusknox/swe-taskforge/actions/workflows/ci.yml/badge.svg)](https://github.com/nexusknox/swe-taskforge/actions/workflows/ci.yml)
+
 **Author, package, verify and grade realistic software-engineering challenges, with untrusted submissions always run inside a locked-down Docker sandbox.**
 
 TaskForge treats a coding challenge as an engineering artifact that must be
@@ -122,9 +124,23 @@ $ TASKFORGE_REQUIRE_DOCKER=1 pytest
   bounded, forged result line ignored, blanket pytest tampering detected by the canary.
   One **strict xfail** documents a known gap (targeted tampering; see below).
 
-The non-Docker subset (148 tests) also passes on Python 3.11 and 3.12. A GitHub Actions
-workflow is included ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), but it
-**has not yet run on GitHub**: this repository has not been pushed.
+The non-Docker subset (148 tests at the time) also passed on Python 3.11 and 3.12. The
+Windows fixes made after that run (`ee98ed4`, `39a7278`, `b6e4770`) added regression tests;
+the non-Docker subset is now 151 tests (re-run on 2026-11-29, Python 3.13: 151 passed).
+
+### Continuous integration
+
+[GitHub Actions](.github/workflows/ci.yml) runs on every push to `main` and every pull request:
+
+* **static-and-unit** (Python 3.11, 3.12, 3.13, 3.14): ruff, ruff format, mypy,
+  `taskforge validate` on every challenge, and the non-Docker tests.
+* **docker**: builds the runtime image from `python:3.12-slim`, runs `taskforge doctor`,
+  the Docker tests with `TASKFORGE_REQUIRE_DOCKER=1`, and `taskforge verify` on every
+  shipped challenge, uploading the verification reports as an artifact.
+
+The first run to pass every job was on `725e4c3`. The run before it failed in the docker
+job with `Permission denied` (exit 126): the shell scripts had been committed from Windows
+without the executable bit. `725e4c3` restores the bit.
 
 ## Known limitations
 
