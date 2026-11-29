@@ -9,3 +9,8 @@ venv/
 build/
 dist/
 reports/
+
+# Local environment files (may hold secrets)
+.env
+.env.*
+!.env.example
